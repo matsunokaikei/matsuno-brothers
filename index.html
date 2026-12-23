@@ -1,0 +1,893 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>MATSUNO BROTHERS</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+#wrap{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+canvas{image-rendering:pixelated;image-rendering:crisp-edges;background:#000}
+#touch{position:fixed;left:0;right:0;bottom:0;display:none;justify-content:space-between;padding:14px;pointer-events:none}
+#touch .g{display:flex;gap:12px}
+.tb{pointer-events:auto;width:66px;height:66px;border-radius:50%;background:rgba(255,255,255,.22);border:2px solid rgba(255,255,255,.55);color:#fff;font:bold 20px sans-serif;display:flex;align-items:center;justify-content:center}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="768" height="720"></canvas></div>
+<div id="touch">
+  <div class="g"><div class="tb" data-k="ArrowLeft">◀</div><div class="tb" data-k="ArrowRight">▶</div></div>
+  <div class="g"><div class="tb" data-k="KeyX">B</div><div class="tb" data-k="KeyZ">A</div></div>
+</div>
+<script>
+'use strict';
+// =====================================================================
+//  MATSUNO BROTHERS  -  original platformer (single file)
+// =====================================================================
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 256, H = 240, T = 16, S = 3;
+function fit() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * k) + 'px';
+  cv.style.height = Math.floor(H * k) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+// ---------------------------------------------------------------- input
+const keys = {}, pressed = {};
+const KEYMAP = {
+  ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right',
+  ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
+  KeyZ: 'jump', Space: 'jump', KeyK: 'jump',
+  KeyX: 'run', ShiftLeft: 'run', ShiftRight: 'run', KeyJ: 'run',
+  Enter: 'start', KeyP: 'pause', Escape: 'pause', KeyM: 'mute'
+};
+function press(k) { if (!keys[k]) pressed[k] = true; keys[k] = true; }
+addEventListener('keydown', e => {
+  const k = KEYMAP[e.code]; if (!k) return;
+  e.preventDefault(); initAudio(); press(k);
+});
+addEventListener('keyup', e => { const k = KEYMAP[e.code]; if (k) { keys[k] = false; e.preventDefault(); } });
+if (matchMedia('(pointer:coarse)').matches) document.getElementById('touch').style.display = 'flex';
+document.querySelectorAll('.tb').forEach(b => {
+  const k = KEYMAP[b.dataset.k];
+  const on = e => { e.preventDefault(); initAudio(); press(k); };
+  const off = e => { e.preventDefault(); keys[k] = false; };
+  b.addEventListener('pointerdown', on);
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach(t => b.addEventListener(t, off));
+});
+cv.addEventListener('pointerdown', e => {
+  initAudio();
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * W;
+  if (G.state === 'title') {
+    const s = x < W / 2 ? 0 : 1;
+    if (s === G.sel) pressed.start = true; else { G.sel = s; SFX.select(); }
+  } else if (G.state !== 'play') pressed.start = true;
+});
+
+// ---------------------------------------------------------------- audio
+let AC = null, master = null, muted = false;
+function initAudio() {
+  if (AC) { if (AC.state === 'suspended') AC.resume(); return; }
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = 0.22; master.connect(AC.destination);
+  } catch (e) { AC = null; }
+}
+function note(f, d, type, v, t, f2) {
+  if (!AC || muted || !f) return;
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t);
+  if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + d);
+  g.gain.setValueAtTime(v, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + d + 0.03);
+}
+function tone(f, d, type = 'square', v = 0.25, f2 = 0, t0 = 0) { if (AC) note(f, d, type, v, AC.currentTime + t0, f2); }
+function seq(list, step, type = 'square', v = 0.2) { list.forEach((f, i) => tone(f, step * 0.95, type, v, 0, i * step)); }
+function noise(d, v = 0.3) {
+  if (!AC || muted) return;
+  const n = Math.floor(AC.sampleRate * d), b = AC.createBuffer(1, n, AC.sampleRate), a = b.getChannelData(0);
+  for (let i = 0; i < n; i++) a[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const s = AC.createBufferSource(), g = AC.createGain(); s.buffer = b; g.gain.value = v;
+  s.connect(g); g.connect(master); s.start();
+}
+const SFX = {
+  jump() { tone(240, 0.2, 'square', 0.18, 620); },
+  coin() { tone(988, 0.06, 'square', 0.18); tone(1319, 0.28, 'square', 0.18, 0, 0.06); },
+  stomp() { tone(320, 0.12, 'square', 0.28, 90); },
+  bump() { tone(150, 0.09, 'triangle', 0.5, 80); },
+  brk() { noise(0.25, 0.45); tone(200, 0.15, 'triangle', 0.4, 60); },
+  item() { seq([392, 494, 587, 784, 587, 784], 0.05, 'square', 0.14); },
+  power() { seq([523, 659, 784, 1047, 880, 1175, 1397], 0.05, 'square', 0.16); },
+  hurt() { tone(700, 0.35, 'square', 0.2, 120); },
+  fire() { tone(1000, 0.09, 'square', 0.15, 300); },
+  kick() { tone(520, 0.1, 'square', 0.25, 160); },
+  oneup() { seq([660, 880, 1320, 1100, 1320, 1760], 0.09, 'square', 0.16); },
+  die() { seq([880, 0, 784, 659, 523, 440, 392, 330], 0.13, 'square', 0.2); },
+  clear() { seq([523, 659, 784, 1047, 0, 880, 1047, 1319, 1319], 0.12, 'square', 0.18); seq([262, 330, 392, 523, 0, 440, 523, 659, 659], 0.12, 'triangle', 0.35); },
+  tick() { tone(1500, 0.03, 'square', 0.08); },
+  pause() { seq([1047, 784, 1047, 784], 0.07, 'square', 0.15); },
+  select() { tone(880, 0.06, 'square', 0.15); },
+  hurry() { seq([1175, 1245, 1319, 0, 1175, 1245, 1319], 0.07, 'square', 0.15); },
+  gameover() { seq([523, 0, 392, 0, 330, 440, 392, 349, 262], 0.16, 'triangle', 0.4); }
+};
+// --- original music (square melody + triangle bass)
+function NOTE(n) {
+  const m = n.match(/^([A-G])(#?)(\d)$/);
+  const i = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[m[1]] + (m[2] ? 1 : 0);
+  return 440 * Math.pow(2, (i + (+m[3] + 1) * 12 - 69) / 12);
+}
+function parse(s) { return s.trim().split(/\s+/).map(t => { const [n, l] = t.split(':'); return [n === 'R' ? 0 : NOTE(n), +l]; }); }
+const SONGS = {
+  day: {
+    step: 0.17,
+    mel: parse(`C5:1 E5:1 G5:1 E5:1 A5:2 G5:2 F5:1 A5:1 C6:1 A5:1 G5:4 E5:1 G5:1 C6:1 G5:1 D6:2 C6:2 B5:1 G5:1 A5:1 B5:1 C6:4
+                A5:1 A5:1 G5:1 F5:1 E5:2 C5:2 D5:1 E5:1 F5:1 D5:1 G5:4 E5:1 F5:1 G5:1 A5:1 G5:1 F5:1 E5:1 D5:1 C5:2 G4:2 C5:4`),
+    bass: parse(`C3:2 C3:2 F3:2 F3:2 F3:2 F3:2 C3:2 C3:2 C3:2 C3:2 G3:2 G3:2 G3:2 G3:2 C3:2 C3:2
+                 F3:2 F3:2 C3:2 C3:2 D3:2 D3:2 G3:2 G3:2 C3:2 C3:2 G3:2 G3:2 C3:2 G2:2 C3:4`)
+  },
+  cave: {
+    step: 0.2,
+    mel: parse(`A4:2 C5:2 E5:2 D5:2 C5:2 B4:2 A4:4 F4:2 A4:2 C5:2 B4:2 E5:6 R:2
+                A4:2 C5:2 E5:2 G5:2 F5:2 E5:2 D5:4 C5:2 B4:2 G#4:2 B4:2 A4:6 R:2`),
+    bass: parse(`A2:4 A2:4 E2:4 A2:4 F2:4 F2:4 E2:4 E2:4 A2:4 A2:4 D2:4 D2:4 E2:4 E2:4 A2:4 A2:4`)
+  },
+  night: {
+    step: 0.16,
+    mel: parse(`E5:1 R:1 E5:1 G5:1 A5:2 G5:1 E5:1 D5:2 C5:2 D5:2 R:2 E5:1 R:1 E5:1 G5:1 A5:2 C6:1 A5:1 G5:4 R:4
+                A5:1 R:1 A5:1 C6:1 D6:2 C6:1 A5:1 G5:2 E5:2 G5:2 R:2 A5:1 G5:1 E5:1 D5:1 C5:2 D5:2 C5:4 R:4`),
+    bass: parse(`A2:2 E3:2 A2:2 E3:2 G2:2 D3:2 G2:2 D3:2 A2:2 E3:2 A2:2 E3:2 C3:2 G3:2 C3:2 G3:2
+                 F2:2 C3:2 F2:2 C3:2 C3:2 G3:2 C3:2 G3:2 F2:2 C3:2 G2:2 D3:2 C3:2 G2:2 C3:4`)
+  }
+};
+let mus = null;
+function playMusic(name) { mus = AC ? { s: SONGS[name], mi: 0, bi: 0, mt: AC.currentTime + 0.05, bt: AC.currentTime + 0.05, speed: 1 } : null; }
+function stopMusic() { mus = null; }
+function musicTick() {
+  if (!mus || !AC) return;
+  const s = mus.s, st = s.step / mus.speed, now = AC.currentTime, ahead = now + 0.15;
+  if (mus.mt < now - 0.3 || mus.bt < now - 0.3) { mus.mt = mus.bt = now + 0.05; mus.mi = mus.bi = 0; }
+  while (mus.mt < ahead) { const [f, l] = s.mel[mus.mi]; note(f, l * st * 0.85, 'square', 0.09, mus.mt); mus.mt += l * st; mus.mi = (mus.mi + 1) % s.mel.length; }
+  while (mus.bt < ahead) { const [f, l] = s.bass[mus.bi]; note(f, l * st * 0.9, 'triangle', 0.3, mus.bt); mus.bt += l * st; mus.bi = (mus.bi + 1) % s.bass.length; }
+}
+
+// ---------------------------------------------------------------- characters
+const CHARS = [
+  { name: 'のりとし', rom: 'NORITOSHI', accel: 0.075, dec: 0.13, walk: 1.5, run: 2.65, jump: 4.9, hold: 0.18, grav: 0.45,
+    desc: 'バランスタイプ・ダッシュが はやい',
+    pal: { hair: '#2a1a10', band: '#e83828', skin: '#f8c898', shirt: '#f08828', shirtD: '#b85810', pants: '#28408c', shoe: '#5a3010' } },
+  { name: 'ひろゆき', rom: 'HIROYUKI', accel: 0.055, dec: 0.065, walk: 1.5, run: 2.5, jump: 5.2, hold: 0.17, grav: 0.45,
+    desc: 'ジャンプりょく バツグン・すこし すべる',
+    pal: { hair: '#4a3020', band: '#202020', skin: '#f8c898', shirt: '#28a8a0', shirtD: '#187070', pants: '#5a3a8a', shoe: '#303030' } }
+];
+const CH = () => CHARS[G.sel];
+
+// ---------------------------------------------------------------- levels
+const THEMES = {
+  day:   { sky: '#8cd0f8', ground: '#c87838', groundD: '#8a4a1c', grass: '#48c048', grassD: '#2a8a2a', brick: '#d0702c', brickD: '#5a2a10', brickL: '#f0a060' },
+  cave:  { sky: '#0c0c1c', ground: '#5a6a9a', groundD: '#36426a', grass: '#8a9aca', grassD: '#5a6a9a', brick: '#4a7ab0', brickD: '#14224a', brickL: '#80b0e0' },
+  night: { sky: '#1a2050', ground: '#a06030', groundD: '#6a3a18', grass: '#2a9a5a', grassD: '#1a6a3a', brick: '#b05a2a', brickD: '#401808', brickL: '#e08850' }
+};
+function build(w, theme, name, fn) {
+  const m = []; for (let y = 0; y < 15; y++) m.push(new Array(w).fill('.'));
+  const ents = []; let goal = 0;
+  const set = (x, y, c) => { if (x >= 0 && x < w && y >= 0 && y < 15) m[y][x] = c; };
+  const B = {
+    ground(a, b, top = 13) { for (let x = a; x <= b; x++) for (let y = top; y < 15; y++) set(x, y, 'G'); },
+    row(x, y, s) { [...s].forEach((c, i) => { if (c !== ' ') set(x + i, y, c); }); },
+    pillar(x, h) { for (let i = 0; i < h; i++) set(x, 12 - i, 'S'); },
+    up(x, n) { for (let i = 0; i < n; i++) B.pillar(x + i, i + 1); },
+    down(x, n) { for (let i = 0; i < n; i++) B.pillar(x + i, n - i); },
+    e(x, t, y = 12) { ents.push({ t, x, y }); },
+    goal(x) { goal = x; }
+  };
+  fn(B);
+  return { w, theme, name, m, ents, goal };
+}
+const LEVELS = [
+  // rolling terraces: the ground itself rises and falls
+  () => build(200, 'day', 'まつのの そうげん', B => {
+    B.ground(0, 18); B.ground(19, 27, 11); B.ground(28, 36, 9); B.ground(37, 50, 12);
+    B.ground(54, 72); B.ground(73, 90, 10); B.ground(94, 108, 11); B.ground(112, 135);
+    B.ground(136, 141, 11); B.ground(142, 147, 9); B.ground(148, 153, 7); B.ground(154, 159, 10); B.ground(160, 199);
+    B.row(11, 10, 'CCC'); B.row(22, 7, 'QBM'); B.e(25, 'g', 10);
+    B.row(30, 6, 'CCCCC'); B.e(34, 'g', 8);
+    B.row(42, 8, 'BQQB'); B.e(41, 'k', 11); B.e(47, 'g', 11);
+    B.row(57, 10, 'SSS'); B.row(62, 8, 'SSS'); B.row(67, 6, 'SSS'); B.row(67, 5, 'CCC');
+    B.e(60, 'g'); B.e(65, 'g'); B.e(70, 'g');
+    B.row(78, 6, 'QMQ'); B.e(82, 'g', 9); B.e(86, 'g', 9); B.e(89, 'k', 9);
+    B.row(98, 7, 'BB BB'); B.row(100, 6, 'C'); B.e(103, 'g', 10); B.e(106, 'g', 10);
+    B.pillar(118, 2); B.pillar(124, 3); B.e(121, 'g'); B.row(128, 9, 'QBQ'); B.e(130, 'g'); B.e(133, 'k');
+    B.e(145, 'g', 8); B.row(149, 4, 'CCCC'); B.e(151, 'k', 6);
+    B.row(166, 9, 'QBBQ'); B.e(170, 'g'); B.e(173, 'g'); B.e(178, 'k');
+    B.goal(188);
+  }),
+  () => build(200, 'cave', 'ちかの どうくつ', B => {
+    B.ground(0, 39); B.ground(43, 94); B.ground(98, 149); B.ground(153, 199);
+    B.row(6, 1, 'S'.repeat(181));
+    B.row(9, 9, 'QBB'); B.row(14, 9, 'BMB'); B.e(17, 'k'); B.e(20, 'g');
+    B.row(22, 10, 'BB'); B.row(25, 7, 'BBBBBB'); B.row(25, 6, 'CCCCCC');
+    B.pillar(33, 3); B.pillar(36, 3); B.e(34, 'g');
+    B.pillar(46, 2); B.e(48, 'k');
+    B.row(50, 9, 'BBMBB'); B.row(56, 5, 'BBBBBBBB'); B.e(58, 'g', 4); B.e(61, 'g', 4);
+    B.row(70, 9, 'QQQ'); B.e(72, 'k'); B.e(76, 'g'); B.e(78, 'g');
+    B.pillar(86, 3); B.pillar(90, 3); B.e(88, 'g');
+    B.pillar(99, 3);
+    B.row(104, 8, 'BBBBB'); B.row(104, 7, 'CCCCC');
+    B.row(115, 9, 'BQB'); B.row(120, 5, 'BBBBBBBBBB'); B.e(122, 'k', 4); B.e(126, 'g', 4);
+    B.e(130, 'g'); B.e(132, 'g'); B.e(134, 'k');
+    B.ground(140, 149, 10); B.ground(153, 158, 10);
+    B.row(165, 9, 'BMB'); B.e(168, 'g'); B.e(171, 'g');
+    B.ground(176, 181, 11); B.ground(182, 186, 9); B.goal(192);
+  }),
+  () => build(210, 'night', 'よるの じょうかまち', B => {
+    B.ground(0, 16); B.ground(20, 29); B.ground(33, 41); B.ground(45, 61); B.ground(65, 71); B.ground(75, 96);
+    B.ground(100, 104); B.ground(108, 126); B.ground(130, 141); B.ground(145, 209);
+    [17, 30, 42, 62, 72, 97, 127, 142].forEach(x => B.row(x, 8, 'CCC'));
+    B.row(6, 9, 'QMQ'); B.row(22, 9, 'BQB'); B.row(35, 9, 'Q'); B.row(50, 9, 'BBBB'); B.row(51, 5, 'MQ');
+    B.row(80, 9, 'QBQBQ'); B.row(85, 5, 'BBBB'); B.row(85, 4, 'CCCC');
+    B.row(112, 9, 'BMB'); B.row(133, 9, 'QQ'); B.row(150, 9, 'BQBQB');
+    B.row(160, 9, 'SSSSS'); B.row(160, 6, 'CCCCC');
+    [[24, 'g'], [26, 'g'], [37, 'k'], [50, 'g'], [53, 'g'], [57, 'k'], [67, 'g'], [82, 'g'], [86, 'g'], [88, 'g'], [92, 'k'],
+     [102, 'g'], [115, 'k'], [118, 'g'], [120, 'g'], [122, 'g'], [136, 'g'], [138, 'k'], [150, 'g'], [152, 'g'], [156, 'k'],
+     [166, 'g'], [170, 'g']].forEach(([x, t]) => B.e(x, t));
+    B.ground(172, 180, 10);
+    B.ground(186, 190, 11); B.ground(191, 195, 9); B.goal(202);
+  })
+];
+
+// ---------------------------------------------------------------- game state
+const G = { state: 'title', sel: 0, score: 0, coins: 0, lives: 3, level: 0, power: 0, time: 400, tick: 0, frame: 0, t: 0, t2: 0, freeze: 0, paused: false, hurry: false,
+  hi: +(localStorage.getItem('matsuno_hi') || 0) };
+let LV, map, ents, items, fires, parts, pops, bumps, cam, P, goalX, theme = THEMES.day;
+
+function spawnEnemy(d) {
+  const e = { type: d.t, x: d.x * T + 1, w: 14, vx: -0.5, vy: 0, face: -1, state: 'walk', active: false, dead: null, timer: 0, grace: 0 };
+  e.h = d.t === 'g' ? 14 : 15; e.y = (d.y + 1) * T - e.h;
+  return e;
+}
+function startLevel() {
+  LV = LEVELS[G.level](); map = LV.m.map(r => r.slice()); theme = THEMES[LV.theme]; goalX = LV.goal;
+  ents = LV.ents.map(spawnEnemy); items = []; fires = []; parts = []; pops = []; bumps = []; cam = 0;
+  const big = G.power > 0;
+  P = { x: 40, y: 13 * T - (big ? 30 : 15), w: 12, h: big ? 30 : 15, vx: 0, vy: 0, face: 1, onGround: false, power: G.power,
+        inv: 0, anim: 0, jumping: false, combo: 0, throwT: 0, growT: 0, gone: false, skid: false };
+  G.time = 400; G.tick = 0; G.hurry = false; G.freeze = 0; G.paused = false; G.t2 = 0;
+}
+function newGame() { G.score = 0; G.coins = 0; G.lives = 3; G.level = 0; G.power = 0; toIntro(); }
+function toIntro() { G.state = 'intro'; G.t = 0; startLevel(); stopMusic(); }
+
+// ---------------------------------------------------------------- physics
+const SOLID = 'GBQMSU';
+function solidAt(tx, ty) {
+  if (tx < 0 || tx >= LV.w) return true;
+  if (ty < 0 || ty >= 15) return false;
+  return SOLID.includes(map[ty][tx]);
+}
+function moveX(o) {
+  o.x += o.vx;
+  const t = Math.floor(o.y / T), b = Math.floor((o.y + o.h - 1) / T);
+  if (o.vx > 0) {
+    const tx = Math.floor((o.x + o.w - 1) / T);
+    for (let ty = t; ty <= b; ty++) if (solidAt(tx, ty)) { o.x = tx * T - o.w; return true; }
+  } else if (o.vx < 0) {
+    const tx = Math.floor(o.x / T);
+    for (let ty = t; ty <= b; ty++) if (solidAt(tx, ty)) { o.x = (tx + 1) * T; return true; }
+  }
+  return false;
+}
+function moveY(o) {
+  o.y += o.vy;
+  const l = Math.floor(o.x / T), r = Math.floor((o.x + o.w - 1) / T), res = { ground: false, head: null };
+  if (o.vy > 0) {
+    const a = Math.floor((o.y + o.h - 1) / T), b = Math.floor((o.y + o.h) / T);
+    outer: for (let ty = a; ty <= b; ty++)
+      for (let tx = l; tx <= r; tx++) if (solidAt(tx, ty)) { o.y = ty * T - o.h; o.vy = 0; res.ground = true; break outer; }
+  } else if (o.vy < 0) {
+    const ty = Math.floor(o.y / T); let best = null, bd = 1e9;
+    const cx = o.x + o.w / 2;
+    for (let tx = l; tx <= r; tx++) if (solidAt(tx, ty)) {
+      const d = Math.abs(tx * T + 8 - cx); if (d < bd) { bd = d; best = { tx, ty }; }
+    }
+    if (best) { o.y = (ty + 1) * T; o.vy = 0; res.head = best; }
+  }
+  return res;
+}
+const hit = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+// ---------------------------------------------------------------- helpers
+function pop(x, y, text) { pops.push({ x, y, text, t: 45 }); }
+function addScore(n, o) { G.score += n; if (o) pop(o.x, o.y, String(n)); }
+function addCoin() { G.coins++; G.score += 200; SFX.coin(); if (G.coins >= 100) { G.coins -= 100; oneUp(P); } }
+function oneUp(o) { G.lives++; SFX.oneup(); pop(o.x, o.y, '1UP'); }
+function stompBounce() { P.vy = keys.jump ? -6.2 : -4.2; P.jumping = !!keys.jump; P.onGround = false; }
+const COMBO = [100, 200, 400, 500, 800, 1000, 2000, 4000, 5000, 8000];
+function comboScore(e) { if (P.combo >= COMBO.length) oneUp(e); else addScore(COMBO[P.combo], e); P.combo++; }
+function kill(e, dir) { e.dead = 'flip'; e.vy = -3.5; e.vx = dir >= 0 ? 0.8 : -0.8; SFX.kick(); }
+
+function hurt() {
+  if (P.inv > 0 || G.state !== 'play') return;
+  if (P.power > 0) { P.power = 0; P.y += 15; P.h = 15; P.inv = 120; G.freeze = 24; P.growT = -24; SFX.hurt(); }
+  else die();
+}
+function die() {
+  if (G.state !== 'play') return;
+  G.state = 'dying'; G.t = 0; P.vy = -5; stopMusic(); SFX.die();
+}
+function powerUp(type) {
+  addScore(1000, P); SFX.power();
+  if (P.power === 0) { P.power = 1; P.y -= 15; P.h = 30; G.freeze = 30; P.growT = 30; }
+  else if (type === 'ume' && P.power === 1) { P.power = 2; G.freeze = 30; P.growT = 30; }
+}
+
+function hitBlock(tx, ty) {
+  const c = map[ty][tx];
+  const bump = () => {
+    bumps.push({ tx, ty, t: 0 });
+    for (const e of ents) if (e.active && !e.dead && Math.abs(e.y + e.h - ty * T) < 3 && e.x + e.w > tx * T && e.x < tx * T + T) { kill(e, e.x - tx * T); addScore(100, e); }
+    for (const it of items) if (!it.rise && Math.abs(it.y + it.h - ty * T) < 3 && it.x + it.w > tx * T && it.x < tx * T + T) { it.vy = -4; if (it.vx) it.vx = (it.x + 8 < tx * T + 8) ? -1.1 : 1.1; }
+    if (ty > 0 && map[ty - 1][tx] === 'C') { map[ty - 1][tx] = '.'; addCoin(); parts.push({ k: 'coin', x: tx * T, y: (ty - 1) * T, vy: -4, t: 0 }); }
+  };
+  if (c === 'Q') { map[ty][tx] = 'U'; bump(); addCoin(); parts.push({ k: 'coin', x: tx * T, y: ty * T - 16, vy: -4, t: 0 }); }
+  else if (c === 'M') { map[ty][tx] = 'U'; bump(); items.push({ type: P.power ? 'ume' : 'oni', x: tx * T, y: ty * T, w: 16, h: 16, vx: 0, vy: 0, rise: 16 }); SFX.item(); }
+  else if (c === 'B') {
+    if (P.power > 0) {
+      bump(); bumps.pop(); map[ty][tx] = '.'; G.score += 50; SFX.brk();
+      for (const [dx, dy, vx, vy] of [[0, 0, -1.2, -5], [8, 0, 1.2, -5], [0, 8, -1.2, -3], [8, 8, 1.2, -3]])
+        parts.push({ k: 'deb', x: tx * T + dx, y: ty * T + dy, vx, vy, t: 0 });
+    } else { bump(); SFX.bump(); }
+  } else SFX.bump();
+}
+
+// ---------------------------------------------------------------- update
+function updatePlayer() {
+  const C = CH();
+  const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+  const max = keys.run ? C.run : C.walk;
+  P.skid = false;
+  if (dir) {
+    const reversing = P.vx !== 0 && Math.sign(P.vx) === -dir;
+    const a = reversing ? C.dec * 1.6 : C.accel * (P.onGround ? 1 : 0.8);
+    if (reversing || Math.abs(P.vx) < max) {
+      P.vx += dir * a;
+      if (!reversing && Math.abs(P.vx) > max) P.vx = Math.sign(P.vx) * max;
+    } else {
+      P.vx = Math.sign(P.vx) * Math.max(max, Math.abs(P.vx) - C.dec * 0.5);
+    }
+    if (P.onGround) { P.face = dir; P.skid = reversing && Math.abs(P.vx) > 0.8; }
+  } else if (P.onGround) {
+    const d = Math.min(Math.abs(P.vx), C.dec * 0.7); P.vx -= Math.sign(P.vx) * d;
+  }
+  if (pressed.jump && P.onGround) {
+    P.vy = -(C.jump + Math.abs(P.vx) * 0.25); P.onGround = false; P.jumping = true; SFX.jump();
+  }
+  if (!keys.jump) P.jumping = false;
+  const g = (P.vy < 0 && P.jumping) ? C.hold : C.grav;
+  P.vy = Math.min(P.vy + g, 7);
+  if (pressed.run && P.power === 2 && fires.length < 2) {
+    fires.push({ x: P.x + (P.face > 0 ? P.w : -6), y: P.y + 8, w: 6, h: 6, vx: P.face * 4, vy: 2 });
+    P.throwT = 8; SFX.fire();
+  }
+  if (P.throwT > 0) P.throwT--;
+  if (moveX(P)) P.vx = 0;
+  if (P.x < cam) { P.x = cam; if (P.vx < 0) P.vx = 0; }
+  const r = moveY(P);
+  P.onGround = r.ground;
+  if (r.ground) P.combo = 0;
+  if (r.head) { P.jumping = false; hitBlock(r.head.tx, r.head.ty); }
+  // coins
+  for (let ty = Math.floor(P.y / T); ty <= Math.floor((P.y + P.h - 1) / T); ty++)
+    for (let tx = Math.floor(P.x / T); tx <= Math.floor((P.x + P.w - 1) / T); tx++)
+      if (ty >= 0 && ty < 15 && tx >= 0 && tx < LV.w && map[ty][tx] === 'C') { map[ty][tx] = '.'; addCoin(); }
+  P.anim += Math.abs(P.vx) * 0.12;
+  if (P.y > H + 8) die();
+}
+
+function updateEnemies() {
+  for (const e of ents) {
+    if (!e.active) { if (e.x < cam + W + 16) e.active = true; else continue; }
+    if (e.dead) {
+      if (e.dead === 'squish') { if (--e.timer <= 0) e.remove = true; }
+      else { e.vy += 0.3; e.x += e.vx; e.y += e.vy; if (e.y > H + 20) e.remove = true; }
+      continue;
+    }
+    if (e.grace > 0) e.grace--;
+    e.vy = Math.min(e.vy + 0.35, 6);
+    if (moveX(e)) { e.vx = -e.vx; if (e.state === 'spin' && e.x > cam - 16 && e.x < cam + W) SFX.bump(); }
+    moveY(e);
+    if (e.vx) e.face = Math.sign(e.vx);
+    if (e.state === 'shell' && --e.timer <= 0) { e.state = 'walk'; e.vx = P.x < e.x ? -0.5 : 0.5; }
+    if (e.y > H + 20 || e.x < cam - 80) e.remove = true;
+  }
+  for (let i = 0; i < ents.length; i++) {
+    const a = ents[i]; if (!a.active || a.dead) continue;
+    for (let j = i + 1; j < ents.length; j++) {
+      const b = ents[j]; if (!b.active || b.dead || !hit(a, b)) continue;
+      const as = a.state === 'spin', bs = b.state === 'spin';
+      if (as && bs) { kill(a, b.vx); kill(b, a.vx); }
+      else if (as) { kill(b, a.vx); addScore(500, b); }
+      else if (bs) { kill(a, b.vx); addScore(500, a); }
+      else if (a.state === 'walk' && b.state === 'walk') {
+        if (a.x < b.x) { a.vx = -Math.abs(a.vx); b.vx = Math.abs(b.vx); } else { a.vx = Math.abs(a.vx); b.vx = -Math.abs(b.vx); }
+      }
+    }
+  }
+  for (const e of ents) {
+    if (!e.active || e.dead || !hit(P, e) || G.state !== 'play') continue;
+    const stomp = P.vy > 0 && (P.y + P.h - P.vy) <= e.y + 6;
+    if (e.type === 'g') {
+      if (stomp) { e.dead = 'squish'; e.timer = 30; stompBounce(); comboScore(e); SFX.stomp(); } else hurt();
+    } else if (e.state === 'walk') {
+      if (stomp) { e.state = 'shell'; e.vx = 0; e.timer = 420; e.grace = 10; stompBounce(); comboScore(e); SFX.stomp(); } else hurt();
+    } else if (e.state === 'shell') {
+      if (e.grace > 0) continue;
+      e.state = 'spin'; e.vx = (P.x + P.w / 2 < e.x + e.w / 2) ? 4 : -4; e.grace = 12; addScore(400, e); SFX.kick();
+      if (stomp) stompBounce();
+    } else if (e.state === 'spin') {
+      if (stomp) { e.state = 'shell'; e.vx = 0; e.timer = 420; e.grace = 10; stompBounce(); SFX.stomp(); }
+      else if (e.grace <= 0) hurt();
+    }
+  }
+  ents = ents.filter(e => !e.remove);
+}
+
+function updateItems() {
+  for (const it of items) {
+    if (it.rise > 0) {
+      it.y -= 0.5; it.rise -= 0.5;
+      if (it.rise <= 0) it.vx = it.type === 'oni' ? 1.1 : 0;
+    } else {
+      it.vy = Math.min(it.vy + 0.3, 6);
+      if (moveX(it)) it.vx = -it.vx;
+      moveY(it);
+      if (it.y > H) it.remove = true;
+    }
+    if (!it.remove && hit(P, it)) { it.remove = true; powerUp(it.type); }
+  }
+  items = items.filter(i => !i.remove);
+}
+
+function updateFires() {
+  for (const f of fires) {
+    f.vy = Math.min(f.vy + 0.4, 5);
+    if (moveX(f)) { f.remove = true; parts.push({ k: 'poof', x: f.x, y: f.y, t: 0 }); SFX.bump(); continue; }
+    const r = moveY(f);
+    if (r.ground) f.vy = -3.2;
+    if (f.x < cam - 16 || f.x > cam + W + 16 || f.y > H) f.remove = true;
+    for (const e of ents) if (e.active && !e.dead && hit(f, e)) {
+      kill(e, f.vx); addScore(200, e); f.remove = true; parts.push({ k: 'poof', x: f.x, y: f.y, t: 0 }); break;
+    }
+  }
+  fires = fires.filter(f => !f.remove);
+}
+
+function updateParts() {
+  for (const p of parts) {
+    p.t++;
+    if (p.k === 'coin') { p.y += p.vy; p.vy += 0.25; if (p.t > 28) { p.remove = true; pop(p.x, p.y, '200'); } }
+    else if (p.k === 'deb') { p.x += p.vx; p.y += p.vy; p.vy += 0.3; if (p.y > H) p.remove = true; }
+    else if (p.k === 'poof') { if (p.t > 10) p.remove = true; }
+  }
+  parts = parts.filter(p => !p.remove);
+  for (const b of bumps) b.t++;
+  bumps = bumps.filter(b => b.t < 9);
+  for (const p of pops) { p.t--; p.y -= 0.6; }
+  pops = pops.filter(p => p.t > 0);
+}
+
+function followCam() {
+  const target = P.x - 112;
+  if (target > cam) cam = Math.min(target, LV.w * T - W);
+}
+
+function updatePlay() {
+  if (pressed.pause || pressed.start) { G.paused = !G.paused; SFX.pause(); }
+  if (G.paused) return;
+  if (G.freeze > 0) { G.freeze--; P.growT += P.growT > 0 ? -1 : 1; return; }
+  updatePlayer();
+  if (G.state !== 'play') return;
+  updateEnemies(); updateItems(); updateFires(); updateParts();
+  if (P.x > LV.w * T - P.w) P.x = LV.w * T - P.w;
+  followCam();
+  if (P.inv > 0) P.inv--;
+  if (++G.tick % 24 === 0) {
+    G.time--;
+    if (G.time === 100 && !G.hurry) { G.hurry = true; SFX.hurry(); if (mus) mus.speed = 1.4; }
+    if (G.time <= 0) { G.time = 0; die(); return; }
+  }
+  if (P.x + P.w / 2 >= goalX * T + 32) {
+    G.state = 'clear'; G.t = 0; G.t2 = 0; stopMusic(); SFX.clear(); P.vx = 0;
+    const bonus = P.y < 9 * T ? 5000 : P.y < 11 * T ? 2000 : 500;
+    addScore(bonus, P);
+  }
+}
+
+function updateClear() {
+  G.t++;
+  if (!P.gone) {
+    P.vx = 1.2; P.face = 1; P.vy = Math.min(P.vy + 0.45, 7);
+    moveX(P); const r = moveY(P); P.onGround = r.ground; P.anim += 0.15;
+    if (P.x > goalX * T + 110) P.gone = true;
+  }
+  updateParts(); followCam();
+  if (G.t > 60) {
+    if (G.time > 0) { const d = Math.min(G.time, 2); G.time -= d; G.score += 50 * d; if (G.t % 3 === 0) SFX.tick(); }
+    else if (++G.t2 > 100) {
+      G.power = P.power; G.level++;
+      if (G.level >= LEVELS.length) { G.state = 'ending'; G.t = 0; saveHi(); playMusic('day'); }
+      else toIntro();
+    }
+  }
+}
+function saveHi() { if (G.score > G.hi) { G.hi = G.score; localStorage.setItem('matsuno_hi', G.hi); } }
+
+function update() {
+  G.frame++;
+  if (pressed.mute) muted = !muted;
+  if (!G.paused) musicTick();
+  switch (G.state) {
+    case 'title':
+      if (pressed.left || pressed.right) { G.sel ^= 1; SFX.select(); }
+      if (pressed.start || pressed.jump) newGame();
+      break;
+    case 'intro':
+      if (++G.t > 150) { G.state = 'play'; playMusic(LV.theme); }
+      break;
+    case 'play': updatePlay(); break;
+    case 'dying':
+      G.t++;
+      if (G.t > 30) { P.vy += 0.25; P.y += P.vy; }
+      if (G.t > 200) {
+        G.lives--; G.power = 0;
+        if (G.lives <= 0) { G.state = 'gameover'; G.t = 0; saveHi(); SFX.gameover(); } else toIntro();
+      }
+      break;
+    case 'clear': updateClear(); break;
+    case 'gameover':
+      if (++G.t > 300 || (G.t > 60 && (pressed.start || pressed.jump))) G.state = 'title';
+      break;
+    case 'ending':
+      if (++G.t > 120 && (pressed.start || pressed.jump)) { stopMusic(); G.state = 'title'; }
+      break;
+  }
+  for (const k in pressed) delete pressed[k];
+}
+
+// ---------------------------------------------------------------- drawing
+const JP = '"Hiragino Maru Gothic ProN","Hiragino Kaku Gothic ProN","Yu Gothic","Meiryo",sans-serif';
+function px(x, y, w, h, c) { ctx.fillStyle = c; ctx.fillRect(x, y, w, h); }
+function text(s, x, y, size = 8, color = '#fff', align = 'center', font = JP, shadow = '#000') {
+  ctx.font = `bold ${size}px ${font}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  if (shadow) { ctx.fillStyle = shadow; ctx.fillText(s, x + 1, y + 1); }
+  ctx.fillStyle = color; ctx.fillText(s, x, y);
+}
+const hash = i => { const s = Math.sin(i * 12.9898) * 43758.5453; return s - Math.floor(s); };
+
+function drawHero(x, y, big, ci, frame, face, power) {
+  const c = CHARS[ci].pal;
+  const shirt = power === 2 ? '#fff0a0' : c.shirt, shirtD = power === 2 ? '#d8b040' : c.shirtD, pants = power === 2 ? '#d82820' : c.pants;
+  const r = (rx, ry, w, h, col) => px(face > 0 ? x + rx : x + 16 - rx - w, y + ry, w, h, col);
+  // head
+  r(4, 0, 8, 2, c.hair); r(3, 1, 3, 6, c.hair); r(5, 2, 7, 5, c.skin); r(12, 4, 1, 2, c.skin);
+  if (ci === 0) {
+    r(4, 2, 8, 1, c.band); r(1, 2, 3, 1, c.band); r(0, 3, 2, 2, c.band);
+    r(9, 3, 1, 2, '#000');
+  } else {
+    r(6, 3, 6, 1, '#181818'); r(7, 4, 1, 1, '#181818'); r(11, 4, 1, 1, '#181818'); r(7, 5, 5, 1, '#181818');
+    r(9, 4, 1, 1, '#000'); r(5, 1, 6, 1, c.hair);
+  }
+  r(9, 6, 3, 1, '#b04838');
+  // body
+  const st = 7, pt = big ? 19 : 11, lt = big ? 24 : 13, bot = big ? 31 : 15;
+  r(4, st, 8, pt - st, shirt); r(3, st + 1, 10, pt - st - 1, shirt);
+  r(8, st + 2, 2, 2, ci === 0 ? c.band : '#ffffff');
+  r(4, pt, 8, lt - pt, pants);
+  // arms
+  const armL = big ? 8 : 3;
+  if (frame === 3) { r(11, st - 4, 3, 5, shirtD); r(12, st - 5, 2, 2, c.skin); }
+  else if (frame === 5) { r(11, st + 2, 4, 3, shirtD); r(14, st + 2, 2, 3, c.skin); }
+  else {
+    const sw = frame === 1 ? 2 : frame === 2 ? -1 : 0;
+    r(6 + sw, st + 2, 3, armL, shirtD); r(6 + sw, st + 2 + armL, 3, 2, c.skin);
+  }
+  // legs
+  const ll = bot - lt;
+  if (frame === 0 || frame === 5) { r(4, lt, 3, ll, pants); r(9, lt, 3, ll, pants); r(3, bot, 5, 1, c.shoe); r(9, bot, 5, 1, c.shoe); }
+  else if (frame === 1) { r(2, lt, 3, ll, pants); r(10, lt, 3, ll - 1, pants); r(1, bot, 5, 1, c.shoe); r(10, bot - 1, 5, 1, c.shoe); }
+  else if (frame === 2) { r(6, lt, 4, ll, pants); r(6, bot, 6, 1, c.shoe); }
+  else { r(3, lt, 3, ll - 1, pants); r(10, lt - 1, 3, ll - 1, pants); r(2, bot - 1, 5, 1, c.shoe); r(11, bot - 2, 4, 1, c.shoe); }
+}
+
+function drawGhost(x, y, f, flat) {
+  const Wc = '#f6f6ee', O = '#8890a0';
+  if (flat) { px(x + 1, y + 10, 14, 6, O); px(x + 2, y + 11, 12, 4, Wc); px(x + 4, y + 12, 2, 1, '#000'); px(x + 10, y + 12, 2, 1, '#000'); return; }
+  px(x + 3, y + 1, 10, 1, O); px(x + 2, y + 2, 12, 11, Wc); px(x + 2, y + 2, 1, 11, O); px(x + 13, y + 2, 1, 11, O);
+  px(x + 11, y + 2, 2, 2, '#c8c8c0');
+  px(x + 4, y + 4, 3, 1, '#000'); px(x + 9, y + 4, 3, 1, '#000');
+  px(x + 5, y + 5, 2, 3, '#000'); px(x + 9, y + 5, 2, 3, '#000');
+  px(x + 4, y + 9, 8, 1, '#d03030'); px(x + 4, y + 11, 6, 1, '#d03030');
+  const o = f % 2;
+  for (let i = 0; i < 4; i++) px(x + 2 + i * 3 + o, y + 13, 2, 2, Wc);
+}
+function drawSnail(x, y, f, face, state, timer) {
+  const r = (rx, ry, w, h, c) => px(face > 0 ? x + rx : x + 16 - rx - w, y + ry, w, h, c);
+  const body = '#e8c868', bodyD = '#b89040';
+  if (state === 'walk') {
+    r(1, 12, 14, 3, body); r(11, 5, 4, 8, body); r(12, 2, 1, 4, body); r(14, 2, 1, 4, body);
+    r(12, 1, 1, 1, '#000'); r(14, 1, 1, 1, '#000'); r(13, 9, 2, 1, '#804020');
+    r(1 + (f % 2), 15, 12, 1, bodyD);
+  } else if (state === 'shell' && timer < 90 && (timer >> 3) % 2) {
+    r(12, 11, 3, 3, body); r(1, 11, 3, 3, body);
+  }
+  const sy = state === 'walk' ? 0 : 2;
+  r(2, 2 + sy, 9, 12, '#8a4a20'); r(1, 4 + sy, 11, 8, '#8a4a20');
+  r(4, 5 + sy, 5, 5, '#d08040'); r(5, 6 + sy, 3, 3, '#8a4a20'); r(6, 7 + sy, 1, 1, '#e0a060');
+  r(3, 3 + sy, 3, 1, '#c07040');
+  if (state === 'spin') r(((f * 3) % 9) + 2, 4 + sy, 2, 2, '#f0d0a0');
+}
+function drawOnigiri(x, y) {
+  const Wc = '#fafaf0';
+  px(x + 6, y + 2, 4, 2, Wc); px(x + 4, y + 4, 8, 3, Wc); px(x + 2, y + 7, 12, 4, Wc); px(x + 1, y + 11, 14, 4, Wc);
+  px(x + 4, y + 11, 8, 4, '#1a3020'); px(x + 6, y + 7, 1, 2, '#000'); px(x + 9, y + 7, 1, 2, '#000');
+  px(x + 4, y + 9, 1, 1, '#f8a0a0'); px(x + 11, y + 9, 1, 1, '#f8a0a0');
+}
+function drawUme(x, y) {
+  px(x + 4, y + 4, 8, 11, '#d02040'); px(x + 3, y + 6, 10, 7, '#d02040'); px(x + 5, y + 6, 2, 3, '#ff90a0');
+  px(x + 7, y + 2, 1, 3, '#604020'); px(x + 8, y + 1, 4, 3, '#40a040');
+}
+function drawGround(x, y, top) {
+  px(x, y, 16, 16, theme.ground);
+  px(x + 3, y + 7, 2, 2, theme.groundD); px(x + 10, y + 11, 2, 2, theme.groundD); px(x + 12, y + 5, 1, 1, theme.groundD); px(x + 6, y + 13, 1, 1, theme.groundD);
+  if (top) { px(x, y, 16, 4, theme.grass); px(x, y + 4, 16, 1, theme.grassD); px(x + 2, y + 4, 2, 2, theme.grass); px(x + 9, y + 4, 3, 2, theme.grass); px(x + 5, y + 1, 1, 1, theme.grassD); px(x + 13, y + 2, 1, 1, theme.grassD); }
+}
+function drawBrick(x, y) {
+  const D = theme.brickD;
+  px(x, y, 16, 16, theme.brick); px(x, y, 16, 1, theme.brickL);
+  px(x, y + 7, 16, 1, D); px(x, y + 15, 16, 1, D); px(x + 7, y, 1, 7, D); px(x + 15, y, 1, 7, D); px(x + 3, y + 8, 1, 7, D); px(x + 11, y + 8, 1, 7, D);
+}
+function drawMatsu(x, y) {
+  const fl = ['#f8c030', '#f8d860', '#f8c030', '#d89818'][Math.floor(G.frame / 12) % 4];
+  px(x, y, 16, 16, '#6a3008'); px(x + 1, y + 1, 14, 14, fl); px(x + 1, y + 1, 14, 1, '#fff0a0');
+  for (const [a, b] of [[2, 2], [13, 2], [2, 13], [13, 13]]) px(x + a, y + b, 1, 1, '#6a3008');
+  text('松', x + 8, y + 8.5, 11, '#7a3a08', 'center', JP, null);
+}
+function drawUsed(x, y) {
+  px(x, y, 16, 16, '#4a2a10'); px(x + 1, y + 1, 14, 14, '#a07040');
+  for (const [a, b] of [[2, 2], [13, 2], [2, 13], [13, 13]]) px(x + a, y + b, 1, 1, '#4a2a10');
+}
+function drawStone(x, y) { px(x, y, 16, 16, '#5a5a68'); px(x, y, 15, 15, '#d0d0d8'); px(x + 1, y + 1, 14, 14, '#a0a0b0'); px(x + 4, y + 4, 8, 8, '#9090a0'); }
+function drawCoin(x, y, f) {
+  const w = [6, 4, 2, 4][Math.floor(f / 8) % 4];
+  px(x + 8 - w, y + 2, w * 2, 12, '#f8d030'); px(x + 8 - w + 1, y + 1, w * 2 - 2, 14, '#f8d030');
+  if (w > 2) { px(x + 8 - w + 1, y + 3, w * 2 - 2, 1, '#c89010'); px(x + 8 - w + 1, y + 12, w * 2 - 2, 1, '#c89010'); px(x + 7, y + 5, 2, 6, '#fff0a0'); }
+}
+function drawTile(c, x, y, tx, ty) {
+  switch (c) {
+    case 'G': drawGround(x, y, ty === 0 || map[ty - 1][tx] !== 'G'); break;
+    case 'B': drawBrick(x, y); break;
+    case 'Q': case 'M': drawMatsu(x, y); break;
+    case 'U': drawUsed(x, y); break;
+    case 'S': drawStone(x, y); break;
+    case 'C': drawCoin(x, y, G.frame); break;
+  }
+}
+function drawTorii(x) {
+  const base = 13 * T, red = '#e03020', dk = '#a01810';
+  px(x + 5, base - 78, 6, 78, red); px(x + 53, base - 78, 6, 78, red);
+  px(x + 5, base - 78, 1, 78, dk); px(x + 53, base - 78, 1, 78, dk);
+  px(x + 3, base - 6, 10, 6, '#303030'); px(x + 51, base - 6, 10, 6, '#303030');
+  px(x - 6, base - 92, 76, 6, '#222'); px(x - 8, base - 94, 6, 3, '#222'); px(x + 66, base - 94, 6, 3, '#222');
+  px(x - 3, base - 86, 70, 5, red);
+  px(x + 1, base - 66, 62, 5, red);
+  px(x + 25, base - 81, 14, 15, '#222'); text('松', x + 32, base - 73, 9, '#f8d030', 'center', JP, null);
+}
+function cloud(cx, cy) {
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(cx, cy, 9, 0, 7); ctx.arc(cx + 11, cy - 5, 11, 0, 7); ctx.arc(cx + 23, cy, 9, 0, 7); ctx.fill();
+  px(cx, cy, 24, 9, '#ffffff');
+}
+function drawBackdrop(name, cx) {
+  const th = THEMES[name];
+  px(0, 0, W, H, th.sky);
+  if (name === 'day') {
+    for (let k = -1; k < 3; k++) {
+      const bx = Math.round(-((cx * 0.2) % 384) + k * 384);
+      ctx.fillStyle = '#7ab8b8';
+      ctx.beginPath(); ctx.moveTo(bx, 208); ctx.lineTo(bx + 80, 118); ctx.lineTo(bx + 100, 130); ctx.lineTo(bx + 122, 108); ctx.lineTo(bx + 220, 208); ctx.fill();
+      ctx.fillStyle = '#e8f4f8';
+      ctx.beginPath(); ctx.moveTo(bx + 80, 118); ctx.lineTo(bx + 90, 129); ctx.lineTo(bx + 100, 130); ctx.lineTo(bx + 111, 121); ctx.lineTo(bx + 122, 108); ctx.lineTo(bx + 134, 121); ctx.lineTo(bx + 100, 130); ctx.fill();
+    }
+    const s0 = Math.floor(cx * 0.5 / 110) - 1;
+    for (let i = s0; i < s0 + 5; i++) cloud(Math.round(i * 110 - cx * 0.5 + hash(i) * 40), Math.round(24 + hash(i + 7) * 50));
+    ctx.fillStyle = '#4cae4c';
+    const h0 = Math.floor(cx * 0.6 / 140) - 1;
+    for (let i = h0; i < h0 + 4; i++) { const hx = Math.round(i * 140 - cx * 0.6 + hash(i + 3) * 50); ctx.beginPath(); ctx.ellipse(hx, 208, 44 + hash(i) * 20, 22 + hash(i + 1) * 14, 0, Math.PI, 0); ctx.fill(); }
+  } else if (name === 'night') {
+    for (let i = 0; i < 50; i++) {
+      const sx = Math.round(((hash(i) * 512 - cx * 0.05) % 512 + 512) % 512) - 128, sy = Math.round(hash(i + 50) * 150);
+      if ((G.frame + i * 7) % 90 > 4) px(sx, sy, 1, 1, i % 5 ? '#ffffff' : '#ffe080');
+    }
+    ctx.fillStyle = '#f8f0c0'; ctx.beginPath(); ctx.arc(208, 40, 14, 0, 7); ctx.fill();
+    ctx.fillStyle = th.sky; ctx.beginPath(); ctx.arc(202, 36, 12, 0, 7); ctx.fill();
+    const b0 = Math.floor(cx * 0.35 / 36) - 1;
+    for (let i = b0; i < b0 + 10; i++) {
+      const bx = Math.round(i * 36 - cx * 0.35), bh = 30 + Math.floor(hash(i) * 50);
+      px(bx, 208 - bh, 32, bh, '#0e1430');
+      if (hash(i + 9) > 0.5) { px(bx - 3, 208 - bh - 4, 38, 4, '#0e1430'); }
+      for (let wy = 208 - bh + 8; wy < 200; wy += 10) for (let wx = bx + 4; wx < bx + 28; wx += 8)
+        if (hash(wx * 3 + wy + i) > 0.6) px(wx, wy, 3, 4, '#f8d860');
+    }
+  } else {
+    const c0 = Math.floor(cx * 0.3 / 24) - 1;
+    for (let i = c0; i < c0 + 14; i++) {
+      const sx = Math.round(i * 24 - cx * 0.3), d = 12 + Math.floor(hash(i) * 30);
+      ctx.fillStyle = '#1c1c34'; ctx.beginPath(); ctx.moveTo(sx, 32); ctx.lineTo(sx + 12, 32 + d); ctx.lineTo(sx + 24, 32); ctx.fill();
+      if (hash(i + 4) > 0.7) { const cy = 120 + Math.floor(hash(i + 2) * 70); px(sx + 8, cy, 3, 3, (G.frame >> 4) % 2 ? '#40e0c0' : '#20a090'); }
+    }
+  }
+}
+
+function drawWorld() {
+  const cx = Math.round(cam);
+  drawBackdrop(LV.theme, cx);
+  for (const it of items) { const x = Math.round(it.x) - cx, y = Math.round(it.y); it.type === 'oni' ? drawOnigiri(x, y) : drawUme(x, y); }
+  const c0 = Math.floor(cx / T), c1 = Math.min(LV.w - 1, c0 + 17);
+  for (let ty = 0; ty < 15; ty++) for (let tx = c0; tx <= c1; tx++) {
+    const c = map[ty][tx]; if (c === '.') continue;
+    let off = 0; const b = bumps.find(b => b.tx === tx && b.ty === ty);
+    if (b) off = -[0, 3, 5, 6, 6, 5, 3, 1, 0][b.t];
+    drawTile(c, tx * T - cx, ty * T + off, tx, ty);
+  }
+  drawTorii(goalX * T - cx);
+  for (const p of parts) if (p.k === 'coin') drawCoin(Math.round(p.x) - cx, Math.round(p.y), p.t * 2);
+  const f = Math.floor(G.frame / 10);
+  for (const e of ents) {
+    if (!e.active) continue;
+    const x = Math.round(e.x) - cx - 1, y = Math.round(e.y) - (e.type === 'g' ? 2 : 1);
+    if (e.dead === 'flip') {
+      ctx.save(); ctx.translate(x, y + 16); ctx.scale(1, -1);
+      e.type === 'g' ? drawGhost(0, 0, 0, false) : drawSnail(0, 0, 0, e.face, 'shell', 999);
+      ctx.restore();
+    } else if (e.type === 'g') drawGhost(x, y, f, e.dead === 'squish');
+    else drawSnail(x, y, e.state === 'spin' ? G.frame : f, e.face, e.state, e.timer);
+  }
+  drawPlayer(cx);
+  for (const fb of fires) {
+    const x = Math.round(fb.x) - cx, y = Math.round(fb.y);
+    px(x + 1, y, 4, 6, '#e02040'); px(x, y + 1, 6, 4, '#e02040'); px(x + 1, y + 1, 2, 2, '#ff9090');
+  }
+  for (const p of parts) {
+    const x = Math.round(p.x) - cx, y = Math.round(p.y);
+    if (p.k === 'deb') { px(x, y, 6, 6, theme.brickD); px(x + 1, y + 1, 4, 4, theme.brick); }
+    else if (p.k === 'poof') { const r = 2 + p.t; px(x + 3 - r, y + 3, r * 2, 1, '#ffd0d0'); px(x + 3, y + 3 - r, 1, r * 2, '#ffd0d0'); }
+  }
+  for (const p of pops) text(p.text, Math.round(p.x) - cx + 8, Math.round(p.y), 7, '#fff');
+}
+function drawPlayer(cx) {
+  if (P.gone) return;
+  if (G.state === 'play' && P.inv > 0 && (G.frame >> 2) % 2) return;
+  let big = P.power > 0;
+  if (P.growT !== 0) big = (Math.abs(P.growT) >> 2) % 2 ? P.growT < 0 : P.growT > 0;
+  let frame;
+  if (G.state === 'dying') frame = 3;
+  else if (!P.onGround) frame = 3;
+  else if (P.skid) frame = 5;
+  else if (Math.abs(P.vx) < 0.1) frame = 0;
+  else frame = [1, 2, 1, 0][Math.floor(P.anim) % 4] || 1;
+  if (P.throwT > 0 && P.onGround) frame = 5;
+  const h = big ? 32 : 16;
+  const x = Math.round(P.x) - cx - 2, y = Math.round(P.y + P.h) - h;
+  drawHero(x, y, big, G.sel, frame, P.face, P.power);
+}
+
+function drawHUD() {
+  const C = CH();
+  px(0, 0, W, 26, 'rgba(16,20,46,.75)');
+  text(C.name, 16, 9, 8, '#ffe060', 'left');
+  text(String(G.score).padStart(6, '0'), 16, 19, 8, '#fff', 'left');
+  drawCoin(84, 10, 0); text('×' + String(G.coins).padStart(2, '0'), 100, 18, 8, '#fff', 'left');
+  text('コース', 160, 9, 8); text((G.level + 1) + ' / ' + LEVELS.length, 160, 19, 8);
+  text('のこり', 222, 9, 8);
+  if (G.state !== 'intro') text(String(Math.max(0, G.time)).padStart(3, '0'), 222, 19, 8, G.time <= 100 && (G.frame >> 4) % 2 ? '#ff6060' : '#fff');
+}
+
+function drawTitle() {
+  theme = THEMES.day;
+  drawBackdrop('day', G.frame * 0.4);
+  for (let x = 0; x < W; x += 16) { drawGround(x, 208, true); drawGround(x, 224, false); }
+  // logo
+  px(18, 6, 220, 70, '#10142e'); px(20, 8, 216, 66, '#28a8a0'); px(22, 10, 212, 62, '#1c2452');
+  px(30, 18, 60, 3, '#e03020'); px(166, 18, 60, 3, '#e03020');
+  text('松野兄弟', 128, 20, 10, '#ffffff', 'center', JP, '#10142e');
+  ctx.lineJoin = 'round';
+  for (const [s, y, sz] of [['MATSUNO', 40, 22], ['BROTHERS', 62, 17]]) {
+    ctx.font = `900 ${sz}px "Arial Black",Impact,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4; ctx.strokeStyle = '#e03020'; ctx.strokeText(s, 128, y + 1);
+    ctx.fillStyle = '#ffffff'; ctx.fillText(s, 128, y);
+  }
+  text('まつのブラザーズ', 128, 84, 10, '#fff', 'center', JP, '#203060');
+  // character panels
+  for (let i = 0; i < 2; i++) {
+    const bx = i ? 136 : 24, by = 94, sel = G.sel === i;
+    px(bx, by, 96, 100, sel ? ((G.frame >> 3) % 2 ? '#ffffff' : '#ffe060') : '#304060');
+    px(bx + 2, by + 2, 92, 96, sel ? '#24407a' : '#1a2440');
+    ctx.save();
+    if (!sel) ctx.globalAlpha = 0.55;
+    ctx.translate(bx + 32, by + 6); ctx.scale(2, 2);
+    drawHero(0, 0, true, i, sel ? [1, 2, 1, 0][Math.floor(G.frame / 8) % 4] : 0, 1, 1);
+    ctx.restore();
+    text(CHARS[i].name, bx + 48, by + 80, 12, sel ? '#ffe060' : '#a0a8c0');
+    text(CHARS[i].rom, bx + 48, by + 92, 6, sel ? '#ffffff' : '#8890a8');
+    if (sel) { text('▶', bx - 8, by + 50, 10, '#ffe060'); }
+  }
+  px(0, 198, W, 42, 'rgba(0,0,0,0.55)');
+  text(CHARS[G.sel].desc, 128, 206, 8, '#ffe060');
+  if ((G.frame >> 5) % 2 === 0) text('Z / ENTER で スタート', 128, 219, 9, '#fff');
+  text('←→:えらぶ  Z:ジャンプ  X:ダッシュ/うめだま  M:おと', 128, 232, 6, '#c0c8e0');
+  if (G.hi) text('TOP ' + String(G.hi).padStart(6, '0'), 250, 4, 6, '#fff', 'right');
+}
+
+function drawIntro() {
+  px(0, 0, W, H, '#000');
+  drawHUD();
+  text('コース ' + (G.level + 1), 128, 92, 12);
+  text(LV.name, 128, 110, 9, '#ffe060');
+  drawHero(100, 124, false, G.sel, 0, 1, 0);
+  text('×  ' + G.lives, 136, 133, 10);
+}
+
+function draw() {
+  ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  switch (G.state) {
+    case 'title': drawTitle(); break;
+    case 'intro': drawIntro(); break;
+    case 'gameover':
+      px(0, 0, W, H, '#000'); drawHUD(); text('GAME OVER', 128, 112, 14);
+      text('ハイスコア ' + String(G.hi).padStart(6, '0'), 128, 136, 8, '#ffe060');
+      break;
+    case 'ending': drawEnding(); break;
+    default:
+      drawWorld(); drawHUD();
+      if (G.state === 'clear' && G.t > 30) { px(56, 76, 144, 36, 'rgba(0,0,0,.6)'); text('COURSE CLEAR!', 128, 88, 12, '#ffe060'); text('タイムボーナス', 128, 102, 8); }
+      if (G.paused) { px(88, 104, 80, 24, 'rgba(0,0,0,.7)'); text('PAUSE', 128, 116, 12); }
+  }
+  if (muted) text('♪OFF', 250, 234, 6, '#888', 'right');
+}
+
+function drawEnding() {
+  theme = THEMES.night;
+  drawBackdrop('night', G.t * 0.3);
+  for (let x = 0; x < W; x += 16) { drawGround(x, 208, true); drawGround(x, 224, false); }
+  // fireworks
+  for (let k = 0; k < 3; k++) {
+    const ph = (G.t + k * 47) % 140, fx = 40 + k * 88, fy = 50 + k * 14;
+    if (ph > 30 && ph < 100) {
+      const r = (ph - 30) * 0.7, col = ['#ff7070', '#ffe060', '#70e0ff'][k];
+      for (let a = 0; a < 12; a++) px(Math.round(fx + Math.cos(a / 12 * 6.283) * r), Math.round(fy + Math.sin(a / 12 * 6.283) * r), 2, 2, col);
+    }
+  }
+  text('おめでとう！', 128, 92, 16, '#ffe060');
+  text('ぜんコース クリア！', 128, 114, 10);
+  text('まつの家に へいわが もどった', 128, 130, 8, '#c0d0ff');
+  text('SCORE ' + String(G.score).padStart(6, '0'), 128, 148, 9);
+  drawHero(104, 176, true, 0, (G.t >> 4) % 2 ? 3 : 0, 1, 1);
+  drawHero(136, 176, true, 1, (G.t >> 4) % 2 ? 0 : 3, -1, 1);
+  if (G.t > 120 && (G.frame >> 5) % 2 === 0) text('Z / ENTER で タイトルへ', 128, 228, 8);
+}
+
+// ---------------------------------------------------------------- main loop
+let last = performance.now(), acc = 0;
+const STEP = 1000 / 60;
+function loop(now) {
+  acc += Math.min(100, now - last); last = now;
+  while (acc >= STEP) { update(); acc -= STEP; }
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
